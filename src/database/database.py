@@ -148,8 +148,8 @@ class Database:
             # Ищем активный долг с таким person_name и debt_type
             cursor = await db.execute(
                 "SELECT id, amount, description FROM debts "
-                "WHERE user_id = ? AND person_name = ? AND debt_type = ? AND is_deleted = 0 AND is_returned = 0",
-                (user_id, person_name, debt_type),
+                "WHERE user_id = ? AND person_name = ? AND is_deleted = 0 AND is_returned = 0",
+                (user_id, person_name),
             )
             existing = await cursor.fetchone()
 

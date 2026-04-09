@@ -24,7 +24,7 @@ ENV/
 data/*.db
 *.sqlite3
 
-# Testing
+# Testingr
 .pytest_cache/
 .coverage
 htmlcov/
