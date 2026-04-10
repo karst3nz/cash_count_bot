@@ -94,6 +94,7 @@ async def handle_inline_query(inline_query: InlineQuery):
                 "a": amount,
                 "p": person_name,
                 "d": description,
+                "n": False, # число положительное
                 "t": "owe_me"
             })
             temp_id = await db.save_inline_temp_data(user_id, temp_data)
@@ -150,6 +151,7 @@ async def handle_inline_query(inline_query: InlineQuery):
                 "a": amount,
                 "p": person_name,
                 "d": description,
+                "n": True, # число отрицательное
                 "t": "i_owe"
             })
             temp_id = await db.save_inline_temp_data(user_id, temp_data)
@@ -385,31 +387,36 @@ async def handle_inline_add_debt(callback: CallbackQuery):
         person_name = data["p"]
         description = data["d"]
         debt_type = data["t"]
+        negative = data["n"]
 
         # Добавляем долг в БД (или обновляем существующий)
+        # negative передаём отдельно — add_debt сам решит как применить
         desc_to_save = None if description == "без описания" else description
-        is_updated, final_amount, _ = await db.add_debt(
-            user_id, person_name, amount, desc_to_save, debt_type
+        is_updated, is_returned, final_amount, _, debt_id = await db.add_debt(
+            user_id, person_name, amount, desc_to_save, debt_type, negative
         )
 
         # Удаляем временные данные
         await db.delete_inline_temp_data(temp_id, user_id)
-
         # Определяем эмодзи и текст
-        if debt_type == "owe_me":
+        if await db.get_debt_type(debt_id) == "owe_me":
             emoji = "📥"
             label = "Мне должен"
         else:
             emoji = "📤"
             label = "Я должен"
 
-        if is_updated:
+        if is_returned is True:
+            title = "✅ <b>Долг возвращен!</b>"
+            amount_line = f"💵 <b>Общая сумма</b>: {format_amount(final_amount)}"      
+            answer = "✅ Долг возвращен!"
+        elif is_updated is True:
             title = "✅ <b>Долг обновлён!</b>"
-            amount_line = f"💰 <b>Общая сумма:</b> {format_amount(final_amount)}"
+            amount_line = f"💵 <b>Общая сумма</b>: {format_amount(final_amount)}"
             answer = "✅ Долг обновлён!"
         else:
             title = "✅ <b>Долг добавлен!</b>"
-            amount_line = f"💰 <b>Сумма:</b> {format_amount(final_amount)}"
+            amount_line = f"💵 <b>Сумма</b>: {format_amount(final_amount)}"
             answer = "✅ Долг добавлен!"
 
         # Обновляем сообщение (для inline используется inline_message_id)

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(.venv/bin/python *)",
+      "Bash(rm *)"
+    ]
+  },
+  "$version": 3
+}

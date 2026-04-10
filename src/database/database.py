@@ -131,6 +131,14 @@ class Database:
             )
             await db.commit()
 
+    async def switch_deb_type(self, debt_id: int):
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                "UPDATE debts SET debt_type = CASE WHEN debt_type = 'i_owe' THEN 'owe_me' ELSE 'i_owe' END WHERE id = ?",
+                (debt_id,),
+            )
+            await db.commit()
+
     async def add_debt(
         self,
         user_id: int,
@@ -138,41 +146,84 @@ class Database:
         amount: float,
         description: str = None,
         debt_type: str = "owe_me",
-    ) -> tuple[bool, float, str]:
+        negative: bool = False,
+    ) -> tuple[bool, bool, float, str, int]:
         """Добавляет долг или обновляет существующий.
-        
+
+        Args:
+            negative: True если пользователь ввёл команду с "-" (inline).
+                      При совпадении типов debt_type — сумма увеличивается (не вычитается).
+
         Returns:
-            (is_updated, final_amount, person_name) — был ли долг обновлён, итоговая сумма, имя.
+            (is_updated, is_returned, final_amount, person_name, debt_id)
         """
         async with aiosqlite.connect(self.db_path) as db:
-            # Ищем активный долг с таким person_name и debt_type
+            # Ищем активный долг с таким person_name
             cursor = await db.execute(
-                "SELECT id, amount, description FROM debts "
+                "SELECT id, amount, description, debt_type FROM debts "
                 "WHERE user_id = ? AND person_name = ? AND is_deleted = 0 AND is_returned = 0",
                 (user_id, person_name),
             )
             existing = await cursor.fetchone()
 
             if existing:
-                existing_id, existing_amount, existing_desc = existing
-                new_amount = existing_amount + amount
-                # Объединяем описания, если они разные
-                new_desc = description or existing_desc
-                if existing_desc and description and existing_desc != description:
-                    new_desc = f"{existing_desc}; {description}"
-                await db.execute(
-                    "UPDATE debts SET amount = ?, description = ? WHERE id = ?",
-                    (new_amount, new_desc, existing_id),
-                )
-                await db.commit()
-                return True, new_amount, person_name
+                existing_id, existing_amount, existing_desc, existing_debt_type = existing
+
+                # Определяем знак суммы на основе совпадения типов долга
+                # Если типы совпадают — всегда увеличиваем долг (даже при negative=True)
+                # Если типы разные — вычитаем (гашение / смена типа)
+                if debt_type == existing_debt_type:
+                    # Один и тот же тип → сумма всегда увеличивается
+                    effective_amount = abs(amount)
+                else:
+                    # Разные типы → гашение / смена
+                    effective_amount = -abs(amount)
+
+                new_amount = existing_amount + effective_amount
+
+                if new_amount > 0:
+                    # Долг обновился
+                    new_desc = description or existing_desc
+                    if existing_desc and description and existing_desc != description:
+                        new_desc = f"{existing_desc}; {description}"
+                    await db.execute(
+                        "UPDATE debts SET amount = ?, description = ? WHERE id = ?",
+                        (new_amount, new_desc, existing_id),
+                    )
+                    await db.commit()
+                    return True, False, new_amount, person_name, existing_id
+                elif new_amount < 0:
+                    # Тип долга обновился (переход через ноль)
+                    new_desc = description or existing_desc
+                    if existing_desc and description and existing_desc != description:
+                        new_desc = f"{existing_desc}; {description}"
+                    await self.switch_deb_type(existing_id)
+                    await db.execute(
+                        "UPDATE debts SET amount = ?, description = ? WHERE id = ?",
+                        (abs(new_amount), new_desc, existing_id),
+                    )
+                    await db.commit()
+                    return True, False, abs(new_amount), person_name, existing_id
+                else:
+                    # Долг возвращен
+                    new_desc = description or existing_desc
+                    if existing_desc and description and existing_desc != description:
+                        new_desc = f"{existing_desc}; {description}"
+                    await db.execute(
+                        "UPDATE debts SET amount = ?, description = ?, is_returned = ? WHERE id = ?",
+                        (new_amount, new_desc, True, existing_id),
+                    )
+                    await db.commit()
+                    return False, True, new_amount, person_name, existing_id
             else:
-                await db.execute(
+                if amount < 0:
+                    amount = -amount
+                cursor = await db.execute(
                     "INSERT INTO debts (user_id, person_name, amount, description, debt_type) VALUES (?, ?, ?, ?, ?)",
                     (user_id, person_name, amount, description, debt_type),
                 )
                 await db.commit()
-                return False, amount, person_name
+                return False, False, amount, person_name, cursor.lastrowid
 
     async def get_incomes(self, user_id: int):
         async with aiosqlite.connect(self.db_path) as db:
@@ -189,6 +240,15 @@ class Database:
                 (user_id,),
             ) as cursor:
                 return await cursor.fetchall()
+
+    async def get_debt_type(self, debt_id: int) -> str | None:
+        """Возвращает тип долга по его ID."""
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                "SELECT debt_type FROM debts WHERE id = ?", (debt_id,),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else None
 
     async def get_debts(
         self, user_id: int, only_active: bool = True, debt_type: str = None

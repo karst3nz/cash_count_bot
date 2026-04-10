@@ -88,31 +88,35 @@ async def process_debt_description(message: Message, state: FSMContext):
     debt_type = data.get("debt_type", "owe_me")
     description = message.text if message.text != "/skip" else None
 
-    is_updated, final_amount, _ = await db.add_debt(
-        message.from_user.id, person_name, amount, description, debt_type
+    is_updated, is_returned, final_amount, _, debt_id = await db.add_debt(
+        message.from_user.id, person_name, amount, description, debt_type, negative=False
     )
 
     label = DEBT_TYPE_LABELS.get(debt_type, "долг")
     emoji = DEBT_TYPE_EMOJI.get(debt_type, "📋")
 
-    if debt_type == "owe_me":
-        person_label = f"Должник: {person_name}"
+    if await db.get_debt_type(debt_id) == "owe_me":
+        emoji = "📥"
+        label = "Мне должен"
     else:
-        person_label = f"Кредитор: {person_name}"
+        emoji = "📤"
+        label = "Я должен"
 
-    if is_updated:
+    if is_returned:
+        title = "✅ <b>Долг возвращен!</b>"
+        amount_line = f"<b>💵 Общая сумма</b>: {format_amount(final_amount)}"      
+    elif is_updated:
         title = "✅ <b>Долг обновлён!</b>"
-        amount_line = f"Общая сумма: {format_amount(final_amount)}"
+        amount_line = f"<b>💵 Общая сумма</b>: {format_amount(final_amount)}"
     else:
         title = "✅ <b>Долг добавлен!</b>"
-        amount_line = f"Сумма: {format_amount(final_amount)}"
+        amount_line = f"<b>💵 Сумма</b>: {format_amount(final_amount)}"
 
     await message.answer(
         f"{title}\n\n"
-        f"Тип: {label}\n"
-        f"{person_label}\n"
+        f"{emoji} <b>{label}:</b> {person_name}\n"
         f"{amount_line}\n"
-        f"Описание: {description or 'Нет'}",
+        f"📝 <b>Описание:</b> {description if description is not None else 'Без описания'}",
         reply_markup=get_main_keyboard()
     )
     await state.clear()
