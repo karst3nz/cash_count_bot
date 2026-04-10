@@ -186,6 +186,25 @@ class Database:
                     new_desc = description or existing_desc
                     if existing_desc and description and existing_desc != description:
                         new_desc = f"{existing_desc}; {description}"
+                    
+                    # Если было гашение (разные типы), записываем возврат
+                    # existing owe_me + new i_owe = мне вернули часть = доход
+                    # existing i_owe + new owe_me = я отдал часть = расход
+                    if debt_type != existing_debt_type:
+                        repayment_amount = abs(effective_amount)
+                        if existing_debt_type == "owe_me":
+                            desc = f"Возврат долга: {person_name}" + (f" ({description})" if description else "")
+                            await db.execute(
+                                "INSERT INTO incomes (user_id, amount, description) VALUES (?, ?, ?)",
+                                (user_id, repayment_amount, desc),
+                            )
+                        else:
+                            reason = f"Погашение долга: {person_name}" + (f" ({description})" if description else "")
+                            await db.execute(
+                                "INSERT INTO expenses (user_id, amount, reason) VALUES (?, ?, ?)",
+                                (user_id, repayment_amount, reason),
+                            )
+                    
                     await db.execute(
                         "UPDATE debts SET amount = ?, description = ? WHERE id = ?",
                         (new_amount, new_desc, existing_id),
@@ -197,7 +216,26 @@ class Database:
                     new_desc = description or existing_desc
                     if existing_desc and description and existing_desc != description:
                         new_desc = f"{existing_desc}; {description}"
-                    await self.switch_deb_type(existing_id)
+                    
+                    # Предыдущий долг полностью погашен — записываем
+                    if existing_debt_type == "owe_me":
+                        desc = f"Возврат долга: {person_name}" + (f" ({description})" if description else "")
+                        await db.execute(
+                            "INSERT INTO incomes (user_id, amount, description) VALUES (?, ?, ?)",
+                            (user_id, existing_amount, desc),
+                        )
+                    else:
+                        reason = f"Погашение долга: {person_name}" + (f" ({description})" if description else "")
+                        await db.execute(
+                            "INSERT INTO expenses (user_id, amount, reason) VALUES (?, ?, ?)",
+                            (user_id, existing_amount, reason),
+                        )
+                    
+                    # Switch type inline (avoid nested connection lock)
+                    await db.execute(
+                        "UPDATE debts SET debt_type = CASE WHEN debt_type = 'i_owe' THEN 'owe_me' ELSE 'i_owe' END WHERE id = ?",
+                        (existing_id,),
+                    )
                     await db.execute(
                         "UPDATE debts SET amount = ?, description = ? WHERE id = ?",
                         (abs(new_amount), new_desc, existing_id),
@@ -205,10 +243,25 @@ class Database:
                     await db.commit()
                     return True, False, abs(new_amount), person_name, existing_id
                 else:
-                    # Долг возвращен
+                    # Долг возвращен (полностью через противоположный тип)
                     new_desc = description or existing_desc
                     if existing_desc and description and existing_desc != description:
                         new_desc = f"{existing_desc}; {description}"
+                    
+                    # Записываем возврат
+                    if existing_debt_type == "owe_me":
+                        desc = f"Возврат долга: {person_name}" + (f" ({description})" if description else "")
+                        await db.execute(
+                            "INSERT INTO incomes (user_id, amount, description) VALUES (?, ?, ?)",
+                            (user_id, existing_amount, desc),
+                        )
+                    else:
+                        reason = f"Погашение долга: {person_name}" + (f" ({description})" if description else "")
+                        await db.execute(
+                            "INSERT INTO expenses (user_id, amount, reason) VALUES (?, ?, ?)",
+                            (user_id, existing_amount, reason),
+                        )
+                    
                     await db.execute(
                         "UPDATE debts SET amount = ?, description = ?, is_returned = ? WHERE id = ?",
                         (new_amount, new_desc, True, existing_id),
@@ -218,6 +271,23 @@ class Database:
             else:
                 if amount < 0:
                     amount = -amount
+                
+                # Записываем как доход/расход при создании нового долга
+                # i_owe = я взял в долг = деньги пришли = доход
+                # owe_me = я дал в долг = деньги ушли = расход
+                if debt_type == "i_owe":
+                    desc = f"Взял в долг: {person_name}" + (f" ({description})" if description else "")
+                    await db.execute(
+                        "INSERT INTO incomes (user_id, amount, description) VALUES (?, ?, ?)",
+                        (user_id, amount, desc),
+                    )
+                else:
+                    reason = f"Дал в долг: {person_name}" + (f" ({description})" if description else "")
+                    await db.execute(
+                        "INSERT INTO expenses (user_id, amount, reason) VALUES (?, ?, ?)",
+                        (user_id, amount, reason),
+                    )
+                
                 cursor = await db.execute(
                     "INSERT INTO debts (user_id, person_name, amount, description, debt_type) VALUES (?, ?, ?, ?, ?)",
                     (user_id, person_name, amount, description, debt_type),
@@ -309,7 +379,39 @@ class Database:
             return total_income - total_expense
 
     async def mark_debt_returned(self, debt_id: int, user_id: int):
+        """Mark debt as returned and record as income/expense.
+        
+        - If someone repays me (owe_me): record as income
+        - If I repay someone (i_owe): record as expense
+        """
         async with aiosqlite.connect(self.db_path) as db:
+            # Get debt info before marking as returned
+            cursor = await db.execute(
+                "SELECT amount, person_name, description, debt_type FROM debts WHERE id = ? AND user_id = ?",
+                (debt_id, user_id),
+            )
+            debt = await cursor.fetchone()
+            
+            if debt:
+                amount, person_name, description, debt_type = debt
+                
+                # Record as income or expense based on debt type
+                if debt_type == "owe_me":
+                    # Someone repaid me -> income
+                    desc = f"Возврат долга: {person_name}" + (f" ({description})" if description else "")
+                    await db.execute(
+                        "INSERT INTO incomes (user_id, amount, description) VALUES (?, ?, ?)",
+                        (user_id, amount, desc),
+                    )
+                else:
+                    # I repaid someone -> expense
+                    reason = f"Погашение долга: {person_name}" + (f" ({description})" if description else "")
+                    await db.execute(
+                        "INSERT INTO expenses (user_id, amount, reason) VALUES (?, ?, ?)",
+                        (user_id, amount, reason),
+                    )
+            
+            # Mark debt as returned
             await db.execute(
                 "UPDATE debts SET is_returned = 1 WHERE id = ? AND user_id = ?",
                 (debt_id, user_id),
